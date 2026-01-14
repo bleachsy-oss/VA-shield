@@ -273,13 +273,13 @@ def init_data():
             "IBIT": {"持仓": 0, "成本": 0, "目标价值": 600000}
         },
         "账户A_对冲压舱": {
-            "BRK.B": {"持仓": 0, "成本": 0},
+            "BRK.B": {"持仓": 0, "成本": 0, "目标价值": 600000},
             "黄金": {"持仓": 0, "成本": 0},
             "日股": {"持仓": 0, "成本": 0},
             "沪深300ETF": {"持仓": 0, "成本": 0}
         },
         "账户B_现金流": {
-            "QQQI": {"持仓": 0, "成本": 0},
+            "QQQI": {"持仓": 0, "成本": 0, "目标价值": 320000},
             "现金": {"持仓": 320000, "成本": 320000}
         },
         "账户C_手痒": {
@@ -290,13 +290,21 @@ def init_data():
             "总定投金额": 1200000,
             "定投月数": 18,
             "已定投月数": 0,
+            "定投双周数": 39,
+            "已定投双周数": 0,
+            "last_execution_date": None,
+            "last_execution_week": None,
             "QLD目标价值": 600000,
             "IBIT目标价值": 600000,
+            "BRK.B目标价值": 600000,
+            "QQQI目标价值": 320000,
             "执行记录": []
         },
         "价格历史": {},
         "资产历史": [],  # 记录总资产和各账户资产的历史变化
-        "已初始化": False
+        "已初始化": False,
+        "再平衡记录": [],
+        "执行记录": []
     }
     return default_data
 
@@ -309,6 +317,35 @@ def load_data():
                 # 数据迁移: AVUV -> BRK.B
                 if "账户A_对冲压舱" in data and "AVUV" in data["账户A_对冲压舱"]:
                     data["账户A_对冲压舱"]["BRK.B"] = data["账户A_对冲压舱"].pop("AVUV")
+                if "再平衡记录" not in data:
+                    data["再平衡记录"] = []
+                if "执行记录" not in data:
+                    data["执行记录"] = []
+                if "VA计划" in data:
+                    vp = data["VA计划"]
+                    if "BRK.B目标价值" not in vp:
+                        vp["BRK.B目标价值"] = 600000
+                    if "QQQI目标价值" not in vp:
+                        vp["QQQI目标价值"] = 320000
+                    if "定投双周数" not in vp:
+                        vp["定投双周数"] = max(1, int(vp.get("定投月数", 12) * 26 / 12))
+                    if "已定投双周数" not in vp:
+                        vp["已定投双周数"] = 0
+                    if "last_execution_date" not in vp:
+                        vp["last_execution_date"] = None
+                    if "last_execution_week" not in vp:
+                        vp["last_execution_week"] = None
+                    if "迁移版本" not in vp:
+                        vp["迁移版本"] = "biweekly_v1"
+                        data["执行记录"] = []
+                        data["资产历史"] = []
+                        data["价格历史"] = {}
+                if "账户A_对冲压舱" in data and "BRK.B" in data["账户A_对冲压舱"]:
+                    if "目标价值" not in data["账户A_对冲压舱"]["BRK.B"]:
+                        data["账户A_对冲压舱"]["BRK.B"]["目标价值"] = 600000
+                if "账户B_现金流" in data and "QQQI" in data["账户B_现金流"]:
+                    if "目标价值" not in data["账户B_现金流"]["QQQI"]:
+                        data["账户B_现金流"]["QQQI"]["目标价值"] = 320000
                 return data
         except:
             return init_data()
@@ -377,14 +414,58 @@ def get_all_prices():
     return prices
 
 # VA计算器
-def calculate_va_investment(current_value, target_value, monthly_target_increase):
+def calculate_va_investment(current_value, target_value, biweekly_target_increase):
     """计算VA定投金额"""
     if current_value >= target_value:
         return 0
     
     needed_increase = target_value - current_value
-    investment = min(needed_increase, monthly_target_increase)
+    investment = min(needed_increase, biweekly_target_increase)
     return max(0, investment)
+ 
+def is_thursday(dt=None):
+    d = dt or datetime.now()
+    return d.weekday() == 3
+ 
+def week_key(dt=None):
+    d = dt or datetime.now()
+    iso = d.isocalendar()
+    return f"{iso[0]}-{iso[1]}"
+ 
+def is_biweekly_ok(last_date_str, now_dt=None):
+    if not last_date_str:
+        return True
+    d_now = now_dt or datetime.now()
+    try:
+        d_last = datetime.strptime(last_date_str, "%Y-%m-%d %H:%M:%S")
+    except:
+        return True
+    return (d_now.date() - d_last.date()).days >= 14
+ 
+def per_cycle_target(monthly_target):
+    return monthly_target * 12 / 26
+
+def compute_target_adjustments(qld_val, ibit_val, brkb_val, ratio_qld, ratio_ibit, ratio_brkb, trade_type):
+    total = qld_val + ibit_val + brkb_val
+    target_qld = round(total * ratio_qld, 2)
+    target_ibit = round(total * ratio_ibit, 2)
+    target_brkb = round(total * ratio_brkb, 2)
+    adj_qld = round(target_qld - qld_val, 2)
+    adj_ibit = round(target_ibit - ibit_val, 2)
+    adj_brkb = round(target_brkb - brkb_val, 2)
+    if trade_type == "买入":
+        adj_qld = max(adj_qld, 0.0)
+        adj_ibit = max(adj_ibit, 0.0)
+        adj_brkb = max(adj_brkb, 0.0)
+    elif trade_type == "卖出":
+        adj_qld = min(adj_qld, 0.0)
+        adj_ibit = min(adj_ibit, 0.0)
+        adj_brkb = min(adj_brkb, 0.0)
+    return {
+        "总金额": round(total, 2),
+        "目标": {"QLD": target_qld, "IBIT": target_ibit, "BRK.B": target_brkb},
+        "调整": {"QLD": adj_qld, "IBIT": adj_ibit, "BRK.B": adj_brkb}
+    }
 
 def check_price_alert(ticker, current_price, data):
     """检查价格异动预警"""
@@ -410,6 +491,31 @@ def check_price_alert(ticker, current_price, data):
         }
     
     return None
+ 
+def format_currency(amount, decimals=0):
+    try:
+        return f"¥{float(amount):,.{decimals}f}"
+    except:
+        return "¥0"
+ 
+def compute_rebalance_amounts(qld_val, ibit_val, brkb_val):
+    v_max = max(qld_val, ibit_val)
+    v_min = min(qld_val, ibit_val)
+    eq_amount = v_max - v_min
+    invest_qld = eq_amount if qld_val < ibit_val else 0
+    invest_ibit = eq_amount if ibit_val < qld_val else 0
+    new_qld = qld_val + invest_qld
+    new_ibit = ibit_val + invest_ibit
+    combo = new_qld + new_ibit
+    brkb_target = combo / 1.2 if combo > 0 else brkb_val
+    invest_brkb = brkb_target - brkb_val if brkb_target > brkb_val else 0
+    return {
+        "QLD": invest_qld,
+        "IBIT": invest_ibit,
+        "BRK.B": invest_brkb,
+        "combo_after": combo,
+        "ratio_current": (qld_val + ibit_val) / brkb_val if brkb_val > 0 else float("inf")
+    }
 
 # 记录资产历史
 def record_asset_history(data, prices):
@@ -517,7 +623,7 @@ def plot_asset_charts(data):
     
     # 准备数据 - 使用英文列名避免编码问题
     df = pd.DataFrame(history)
-    df['date'] = pd.to_datetime(df['日期'])
+    df['date'] = pd.to_datetime(df['日期']).dt.date
     df['total_assets'] = df['总资产']
     df['total_cost'] = df['总成本']
     df['account_a_growth'] = df['账户A_增长区']
@@ -525,14 +631,17 @@ def plot_asset_charts(data):
     df['account_b'] = df['账户B_现金流']
     df['account_c'] = df['账户C_手痒']
     
+    # 归并为每日一条
+    df = df.groupby('date').last().reset_index()
+    df['date'] = pd.to_datetime(df['date'])
+    
     # 准备交易点标记数据
     markers_list = []
     
-    # 1. VA计划执行记录 (买入)
-    if "VA计划" in data and "执行记录" in data["VA计划"]:
-        for record in data["VA计划"]["执行记录"]:
+    if "执行记录" in data:
+        for record in data["执行记录"]:
             try:
-                date_obj = pd.to_datetime(record["日期"])
+                date_obj = pd.to_datetime(record.get("执行时间") or record.get("日期"))
                 date_str = date_obj.strftime('%Y-%m-%d')
                 
                 # 查找历史数据中对应的日期
@@ -545,31 +654,10 @@ def plot_asset_charts(data):
                     markers_list.append({
                         'date': match_date,
                         'amount': y_value,
-                        'type': '买入',
-                        'detail': f"VA买入: QLD {record.get('QLD买入金额', '0')} + IBIT {record.get('IBIT买入金额', '0')}"
+                        'type': record.get('交易类型', '买入'),
+                        'detail': record.get('操作详情', '')
                     })
             except Exception as e:
-                continue
-
-    # 2. 账户C操作记录
-    if "账户C_手痒" in data and "投资记录" in data["账户C_手痒"]:
-        for record in data["账户C_手痒"]["投资记录"]:
-            try:
-                date_obj = pd.to_datetime(record["日期"])
-                date_str = date_obj.strftime('%Y-%m-%d')
-                
-                mask = df['date'].dt.strftime('%Y-%m-%d') == date_str
-                if mask.any():
-                    y_value = df.loc[mask, 'total_assets'].iloc[-1]
-                    match_date = df.loc[mask, 'date'].iloc[-1]
-                    
-                    markers_list.append({
-                        'date': match_date,
-                        'amount': y_value,
-                        'type': '操作',
-                        'detail': f"账户C操作: 价值 ¥{record.get('持仓价值',0):,.0f}"
-                    })
-            except:
                 continue
     
     markers_chart = None
@@ -585,7 +673,7 @@ def plot_asset_charts(data):
             x='date:T',
             y='amount:Q',
             color=alt.Color('type:N', 
-                           scale=alt.Scale(domain=['买入', '操作'], range=['#ef4444', '#f59e0b']),
+                           scale=alt.Scale(domain=['买入', '卖出'], range=['#ef4444', '#10b981']),
                            legend=alt.Legend(title='交易类型')),
             tooltip=[
                 alt.Tooltip('date:T', title='日期', format='%Y-%m-%d'),
@@ -645,7 +733,7 @@ def plot_asset_charts(data):
         titleColor='#f1f5f9'
     )
     
-    st.altair_chart(chart1, use_container_width=True)
+    st.altair_chart(chart1, width="stretch")
     
     # 图表2: 各账户资产分布（堆叠面积图）
     st.subheader("📊 各账户资产分布")
@@ -703,7 +791,7 @@ def plot_asset_charts(data):
         titleColor='#f1f5f9'
     )
     
-    st.altair_chart(chart2, use_container_width=True)
+    st.altair_chart(chart2, width="stretch")
     
     # 图表3: 各持仓盈利情况（最新数据）
     st.subheader("💰 各持仓盈利情况")
@@ -791,7 +879,7 @@ def plot_asset_charts(data):
             gridColor='#475569'
         )
         
-        st.altair_chart(chart3, use_container_width=True)
+        st.altair_chart(chart3, width="stretch")
     else:
         st.info("暂无持仓数据")
 
@@ -878,7 +966,7 @@ def show_initial_setup(data):
     # 保存按钮
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
-        if st.button("💾 保存初始持仓", type="primary", use_container_width=True):
+        if st.button("💾 保存初始持仓", type="primary", width="stretch"):
             # 更新数据
             data["账户A_增长区"]["QLD"]["持仓"] = qld_shares
             data["账户A_增长区"]["QLD"]["成本"] = qld_cost
@@ -1166,7 +1254,31 @@ def main():
     
     va_plan = data["VA计划"]
     monthly_target = va_plan["总定投金额"] / va_plan["定投月数"]
-    monthly_target_per_ticker = monthly_target / 2
+    biweekly_target = per_cycle_target(monthly_target)
+    biweekly_target_per_ticker = biweekly_target / 4
+    
+    st.subheader("⚙️ VA计划设置")
+    s1, s2 = st.columns(2)
+    with s1:
+        new_qld_target = st.number_input("QLD目标价值（¥）", value=float(va_plan.get("QLD目标价值", 600000)), step=10000.0, format="%.0f")
+        new_ibit_target = st.number_input("IBIT目标价值（¥）", value=float(va_plan.get("IBIT目标价值", 600000)), step=10000.0, format="%.0f")
+    with s2:
+        new_brkb_target = st.number_input("BRK.B目标价值（¥）", value=float(va_plan.get("BRK.B目标价值", 600000)), step=10000.0, format="%.0f")
+        new_qqqi_target = st.number_input("QQQI目标价值（¥）", value=float(va_plan.get("QQQI目标价值", 320000)), step=10000.0, format="%.0f")
+    sv_col1, sv_col2, sv_col3 = st.columns([1,2,1])
+    with sv_col2:
+        if st.button("保存 VA 目标价值设置", type="primary", width="stretch"):
+            va_plan["QLD目标价值"] = new_qld_target
+            va_plan["IBIT目标价值"] = new_ibit_target
+            va_plan["BRK.B目标价值"] = new_brkb_target
+            va_plan["QQQI目标价值"] = new_qqqi_target
+            data["账户A_增长区"]["QLD"]["目标价值"] = new_qld_target
+            data["账户A_增长区"]["IBIT"]["目标价值"] = new_ibit_target
+            data["账户A_对冲压舱"]["BRK.B"]["目标价值"] = new_brkb_target
+            data["账户B_现金流"]["QQQI"]["目标价值"] = new_qqqi_target
+            save_data(data)
+            st.success("✅ 已保存 VA 目标价值设置")
+            st.rerun()
     
     col1, col2 = st.columns(2)
     
@@ -1177,7 +1289,7 @@ def main():
         qld_investment = calculate_va_investment(
             qld_current_value,
             qld_target_value,
-            monthly_target_per_ticker
+            biweekly_target_per_ticker
         )
         
         col1a, col1b = st.columns(2)
@@ -1187,7 +1299,7 @@ def main():
             st.metric("目标价值", f"¥{qld_target_value:,.0f}")
         
         st.markdown('<div class="info-box">', unsafe_allow_html=True)
-        st.metric("💰 本月应买入", f"¥{qld_investment:,.0f}")
+        st.metric("💰 本周应买入", f"¥{qld_investment:,.0f}")
         if prices.get("QLD"):
             qld_shares = qld_investment / prices["QLD"]
             st.caption(f"约 {qld_shares:.2f} 股 @ ${prices['QLD']:.2f}")
@@ -1200,7 +1312,7 @@ def main():
         ibit_investment = calculate_va_investment(
             ibit_current_value,
             ibit_target_value,
-            monthly_target_per_ticker
+            biweekly_target_per_ticker
         )
         
         col2a, col2b = st.columns(2)
@@ -1210,20 +1322,77 @@ def main():
             st.metric("目标价值", f"¥{ibit_target_value:,.0f}")
         
         st.markdown('<div class="info-box">', unsafe_allow_html=True)
-        st.metric("💰 本月应买入", f"¥{ibit_investment:,.0f}")
+        st.metric("💰 本周应买入", f"¥{ibit_investment:,.0f}")
         if prices.get("IBIT"):
             ibit_shares = ibit_investment / prices["IBIT"]
             st.caption(f"约 {ibit_shares:.2f} 股 @ ${prices['IBIT']:.2f}")
         st.markdown('</div>', unsafe_allow_html=True)
+    
+    col3, col4 = st.columns(2)
+    with col3:
+        st.subheader("📊 BRK.B")
+        brkb_current_value = data["账户A_对冲压舱"]["BRK.B"]["持仓"] * prices.get("BRK.B", 0)
+        brkb_target_value = va_plan.get("BRK.B目标价值", 600000)
+        brkb_investment = calculate_va_investment(
+            brkb_current_value,
+            brkb_target_value,
+            biweekly_target_per_ticker
+        )
+        col3a, col3b = st.columns(2)
+        with col3a:
+            st.metric("当前价值", f"¥{brkb_current_value:,.0f}")
+        with col3b:
+            st.metric("目标价值", f"¥{brkb_target_value:,.0f}")
+        st.markdown('<div class="info-box">', unsafe_allow_html=True)
+        st.metric("💰 本周应买入", f"¥{brkb_investment:,.0f}")
+        if prices.get("BRK.B"):
+            brkb_shares = brkb_investment / prices["BRK.B"]
+            st.caption(f"约 {brkb_shares:.4f} 股 @ ${prices['BRK.B']:.2f}")
+        st.markdown('</div>', unsafe_allow_html=True)
+    
+    with col4:
+        st.subheader("📊 QQQI")
+        qqqi_current_value = data["账户B_现金流"]["QQQI"]["持仓"] * prices.get("QQQI", 0)
+        qqqi_target_value = va_plan.get("QQQI目标价值", 320000)
+        qqqi_investment = calculate_va_investment(
+            qqqi_current_value,
+            qqqi_target_value,
+            biweekly_target_per_ticker
+        )
+        col4a, col4b = st.columns(2)
+        with col4a:
+            st.metric("当前价值", f"¥{qqqi_current_value:,.0f}")
+        with col4b:
+            st.metric("目标价值", f"¥{qqqi_target_value:,.0f}")
+        st.markdown('<div class="info-box">', unsafe_allow_html=True)
+        st.metric("💰 本周应买入", f"¥{qqqi_investment:,.0f}")
+        if prices.get("QQQI"):
+            qqqi_shares = qqqi_investment / prices["QQQI"]
+            st.caption(f"约 {qqqi_shares:.2f} 股 @ ${prices['QQQI']:.2f}")
+        st.markdown('</div>', unsafe_allow_html=True)
+    
+    current_dt = datetime.now()
+    current_week = week_key(current_dt)
+    executed_this_week = va_plan.get("last_execution_week") == current_week
+    if executed_this_week:
+        qld_investment = 0
+        ibit_investment = 0
+        brkb_investment = 0
+        qqqi_investment = 0
+        st.info("本周已定投")
     
     st.markdown("---")
     
     # 执行记录
     st.header("📝 执行记录")
     
-    if va_plan["执行记录"]:
-        record_df = pd.DataFrame(va_plan["执行记录"])
-        st.dataframe(record_df, use_container_width=True, hide_index=True)
+    all_records = data.get("执行记录", [])
+    if all_records:
+        df_rec = pd.DataFrame(all_records)
+        if "执行时间" in df_rec.columns:
+            df_rec["执行时间"] = pd.to_datetime(df_rec["执行时间"])
+            df_rec = df_rec.sort_values("执行时间", ascending=False)
+        st.dataframe(df_rec, width="stretch", hide_index=True)
     else:
         st.info("暂无执行记录，执行定投后将显示在这里。")
     
@@ -1232,8 +1401,41 @@ def main():
     # 执行操作
     col1, col2, col3 = st.columns([1, 2, 1])
     with col2:
-        if st.button("✅ 一键执行本月定投", type="primary", use_container_width=True):
+        if st.button("✅ 一键执行本周定投", type="primary", width="stretch"):
             if prices.get("QLD") and prices.get("IBIT"):
+                if not is_thursday(current_dt):
+                    data["执行记录"].append({
+                        "操作类型": "定投",
+                        "交易类型": "买入",
+                        "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "操作详情": "跳过：非周四",
+                        "执行结果状态": "跳过"
+                    })
+                    save_data(data)
+                    st.error("仅周四执行")
+                    st.rerun()
+                if executed_this_week:
+                    data["执行记录"].append({
+                        "操作类型": "定投",
+                        "交易类型": "买入",
+                        "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "操作详情": "跳过：本周已定投",
+                        "执行结果状态": "跳过"
+                    })
+                    save_data(data)
+                    st.info("本周已定投，跳过执行")
+                    st.rerun()
+                if not is_biweekly_ok(va_plan.get("last_execution_date"), current_dt):
+                    data["执行记录"].append({
+                        "操作类型": "定投",
+                        "交易类型": "买入",
+                        "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "操作详情": "跳过：未到双周周期",
+                        "执行结果状态": "跳过"
+                    })
+                    save_data(data)
+                    st.info("未到双周周期，跳过执行")
+                    st.rerun()
                 # 更新持仓
                 if qld_investment > 0:
                     qld_shares_to_add = qld_investment / prices["QLD"]
@@ -1245,24 +1447,47 @@ def main():
                     data["账户A_增长区"]["IBIT"]["持仓"] += ibit_shares_to_add
                     data["账户A_增长区"]["IBIT"]["成本"] += ibit_investment
                 
-                # 更新VA计划
-                va_plan["已定投月数"] += 1
+                if prices.get("BRK.B") and brkb_investment > 0:
+                    brkb_shares_to_add = brkb_investment / prices["BRK.B"]
+                    data["账户A_对冲压舱"]["BRK.B"]["持仓"] += brkb_shares_to_add
+                    data["账户A_对冲压舱"]["BRK.B"]["成本"] += brkb_investment
                 
-                months_remaining = va_plan["定投月数"] - va_plan["已定投月数"]
-                if months_remaining > 0:
-                    va_plan["QLD目标价值"] += monthly_target_per_ticker
-                    va_plan["IBIT目标价值"] += monthly_target_per_ticker
+                if prices.get("QQQI") and qqqi_investment > 0:
+                    qqqi_shares_to_add = qqqi_investment / prices["QQQI"]
+                    data["账户B_现金流"]["QQQI"]["持仓"] += qqqi_shares_to_add
+                    data["账户B_现金流"]["QQQI"]["成本"] += qqqi_investment
+                
+                va_plan["已定投双周数"] += 1
+                cycles_remaining = va_plan["定投双周数"] - va_plan["已定投双周数"]
+                if cycles_remaining > 0:
+                    va_plan["QLD目标价值"] += biweekly_target_per_ticker
+                    va_plan["IBIT目标价值"] += biweekly_target_per_ticker
+                    va_plan["BRK.B目标价值"] = va_plan.get("BRK.B目标价值", 600000) + biweekly_target_per_ticker
+                    va_plan["QQQI目标价值"] = va_plan.get("QQQI目标价值", 320000) + biweekly_target_per_ticker
+                va_plan["last_execution_week"] = current_week
+                va_plan["last_execution_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 
                 # 添加执行记录
                 record = {
-                    "日期": current_time,
+                    "日期": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "QLD买入金额": f"¥{qld_investment:,.0f}",
                     "IBIT买入金额": f"¥{ibit_investment:,.0f}",
                     "QLD价格": f"${prices.get('QLD', 0):.2f}",
                     "IBIT价格": f"${prices.get('IBIT', 0):.2f}",
-                    "已定投月数": va_plan["已定投月数"]
+                    "BRK.B买入金额": f"¥{brkb_investment:,.0f}",
+                    "QQQI买入金额": f"¥{qqqi_investment:,.0f}",
+                    "BRK.B价格": f"${prices.get('BRK.B', 0):.2f}",
+                    "QQQI价格": f"${prices.get('QQQI', 0):.2f}",
+                    "已定投双周数": va_plan["已定投双周数"]
                 }
                 va_plan["执行记录"].append(record)
+                data["执行记录"].append({
+                    "操作类型": "定投",
+                    "交易类型": "买入",
+                    "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "操作详情": f"QLD ¥{qld_investment:,.0f}, IBIT ¥{ibit_investment:,.0f}, BRK.B ¥{brkb_investment:,.0f}, QQQI ¥{qqqi_investment:,.0f}",
+                    "执行结果状态": "成功"
+                })
                 
                 save_data(data)
                 
@@ -1274,6 +1499,141 @@ def main():
                 st.error("无法获取价格数据，无法执行定投。")
     
     st.markdown("---")
+    
+    # 再平衡主模块已移除
+    
+    st.markdown("---")
+    st.subheader("🔧 再平衡计算器（自定义比例）")
+    calc_c1, calc_c2 = st.columns(2)
+    qld_val_calc = data["账户A_增长区"]["QLD"]["持仓"] * prices.get("QLD", 0)
+    ibit_val_calc = data["账户A_增长区"]["IBIT"]["持仓"] * prices.get("IBIT", 0)
+    brkb_val_calc = data["账户A_对冲压舱"]["BRK.B"]["持仓"] * prices.get("BRK.B", 0)
+    auto_total = round(qld_val_calc + ibit_val_calc + brkb_val_calc, 2)
+    with calc_c1:
+        st.text_input("总金额（¥）", value=f"{auto_total:,.2f}", disabled=True)
+    with calc_c2:
+        trade_type = st.radio("交易类型", ["买入", "卖出"], index=0)
+    r1, r2, r3 = st.columns(3)
+    with r1:
+        ratio_qld = st.number_input("QLD目标比例", min_value=0.0, max_value=1.0, value=0.33, step=0.01, format="%.2f")
+    with r2:
+        ratio_ibit = st.number_input("IBIT目标比例", min_value=0.0, max_value=1.0, value=0.33, step=0.01, format="%.2f")
+    with r3:
+        ratio_brkb = st.number_input("BRK.B目标比例", min_value=0.0, max_value=1.0, value=0.34, step=0.01, format="%.2f")
+    st.caption(f"比例合计: {ratio_qld + ratio_ibit + ratio_brkb:.2f}")
+    rc1, rc2, rc3 = st.columns([1,2,1])
+    with rc2:
+        if st.button("重新计算", type="primary", width="stretch"):
+            with st.spinner("计算中..."):
+                result = compute_target_adjustments(qld_val_calc, ibit_val_calc, brkb_val_calc, ratio_qld, ratio_ibit, ratio_brkb, trade_type)
+                adj = result["调整"]
+                cards = st.columns(3)
+                with cards[0]:
+                    st.html(f"""
+                    <div class="metric-card-custom" style="border-color:#3b82f6;">
+                        <div class="metric-label">QLD</div>
+                        <div class="metric-value">{format_currency(adj['QLD'], 0)}</div>
+                        <div class="metric-delta" style="color:#94a3b8">比例 {ratio_qld:.2f}</div>
+                    </div>
+                    """)
+                with cards[1]:
+                    st.html(f"""
+                    <div class="metric-card-custom" style="border-color:#8b5cf6;">
+                        <div class="metric-label">IBIT</div>
+                        <div class="metric-value">{format_currency(adj['IBIT'], 0)}</div>
+                        <div class="metric-delta" style="color:#94a3b8">比例 {ratio_ibit:.2f}</div>
+                    </div>
+                    """)
+                with cards[2]:
+                    st.html(f"""
+                    <div class="metric-card-custom" style="border-color:#10b981;">
+                        <div class="metric-label">BRK.B</div>
+                        <div class="metric-value">{format_currency(adj['BRK.B'], 0)}</div>
+                        <div class="metric-delta" style="color:#94a3b8">比例 {ratio_brkb:.2f}</div>
+                    </div>
+                    """)
+                total_adj = round(adj['QLD'] + adj['IBIT'] + adj['BRK.B'], 2)
+                if abs(total_adj) <= 0.01:
+                    st.success(f"校验通过：调整合计 ¥{total_adj:,.2f}，类型 {trade_type}")
+                else:
+                    st.info(f"调整合计 ¥{total_adj:,.2f}（买入显示正值，卖出显示负值）")
+                st.caption(f"计算时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+                st.session_state["rebalance_calc"] = {
+                    "交易类型": trade_type,
+                    "调整": adj,
+                    "比例": {"QLD": ratio_qld, "IBIT": ratio_ibit, "BRK.B": ratio_brkb},
+                    "时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                }
+    if st.session_state.get("rebalance_calc"):
+        @st.dialog("⚠️ 确认执行再平衡")
+        def confirm_rebalance():
+            calc = st.session_state.get("rebalance_calc")
+            detail = f"QLD {format_currency(calc['调整']['QLD'],0)}, IBIT {format_currency(calc['调整']['IBIT'],0)}, BRK.B {format_currency(calc['调整']['BRK.B'],0)}"
+            st.write(f"交易类型：{calc['交易类型']}")
+            st.write(f"调整明细：{detail}")
+            c1, c2 = st.columns(2)
+            with c1:
+                if st.button("确认执行", type="primary", width="stretch"):
+                    try:
+                        adj = calc["调整"]
+                        tt = calc["交易类型"]
+                        for tk in ["QLD", "IBIT", "BRK.B"]:
+                            amt = adj.get(tk, 0)
+                            if amt == 0:
+                                continue
+                            px = prices.get(tk)
+                            if not px:
+                                raise Exception("价格缺失")
+                            if tk in ["QLD", "IBIT"]:
+                                info = data["账户A_增长区"][tk]
+                            else:
+                                info = data["账户A_对冲压舱"][tk]
+                            if tt == "买入" and amt > 0:
+                                shares_add = amt / px
+                                info["持仓"] += shares_add
+                                info["成本"] += amt
+                            elif tt == "卖出" and amt < 0:
+                                sell_amt = -amt
+                                shares_dec = sell_amt / px
+                                if info["持仓"] < shares_dec:
+                                    shares_dec = info["持仓"]
+                                    sell_amt = shares_dec * px
+                                cost_dec = min(sell_amt, info["成本"])
+                                info["持仓"] -= shares_dec
+                                info["成本"] -= cost_dec
+                        data["再平衡记录"].append({
+                            "日期": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "交易类型": tt,
+                            "调整": adj,
+                            "结果": "成功"
+                        })
+                        data["执行记录"].append({
+                            "操作类型": "再平衡",
+                            "交易类型": tt,
+                            "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "操作详情": detail,
+                            "执行结果状态": "成功"
+                        })
+                        save_data(data)
+                        st.success("✅ 再平衡执行成功")
+                        st.rerun()
+                    except Exception as e:
+                        data["执行记录"].append({
+                            "操作类型": "再平衡",
+                            "交易类型": calc["交易类型"],
+                            "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "操作详情": detail,
+                            "执行结果状态": f"失败: {str(e)}"
+                        })
+                        save_data(data)
+                        st.error(f"执行失败：{str(e)}")
+            with c2:
+                if st.button("取消", type="secondary", width="stretch"):
+                    st.rerun()
+        if st.button("执行再平衡", width="stretch"):
+            confirm_rebalance()
+    
+    # 独立资金池分配模块已移除
     
     # 持仓详情
     st.header("💼 持仓详情")
@@ -1303,7 +1663,7 @@ def main():
                 })
         
         if holdings_a_growth:
-            st.dataframe(pd.DataFrame(holdings_a_growth), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(holdings_a_growth), width="stretch", hide_index=True)
         else:
             st.info("暂无持仓数据")
     
@@ -1336,7 +1696,7 @@ def main():
                 })
         
         if holdings_a_hedge:
-            st.dataframe(pd.DataFrame(holdings_a_hedge), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(holdings_a_hedge), width="stretch", hide_index=True)
         else:
             st.info("暂无持仓数据")
     
@@ -1376,7 +1736,7 @@ def main():
         })
         
         if holdings_b:
-            st.dataframe(pd.DataFrame(holdings_b), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(holdings_b), width="stretch", hide_index=True)
     
     with tab4:
         stock_info = data["账户C_手痒"]["个股"]
@@ -1395,7 +1755,7 @@ def main():
             st.markdown("---")
             st.subheader("📝 投资记录")
             records_df = pd.DataFrame(data["账户C_手痒"]["投资记录"])
-            st.dataframe(records_df, use_container_width=True, hide_index=True)
+            st.dataframe(records_df, width="stretch", hide_index=True)
             
             # 绘制账户C的价值变化图表
             if len(data["账户C_手痒"]["投资记录"]) > 1:
@@ -1426,7 +1786,7 @@ def main():
                     gridColor='#475569'
                 )
                 
-                st.altair_chart(chart, use_container_width=True)
+                st.altair_chart(chart, width="stretch")
     
     # 侧边栏 - 数据管理
     with st.sidebar:
@@ -1443,7 +1803,7 @@ def main():
             new_shares = st.number_input("持仓数量", value=0.0, step=0.01, format="%.2f")
             new_cost = st.number_input("总成本（¥）", value=0.0, step=1000.0, format="%.0f")
             
-            if st.button("更新持仓", use_container_width=True):
+            if st.button("更新持仓", width="stretch"):
                 data["账户A_增长区"][ticker_to_update]["持仓"] = new_shares
                 data["账户A_增长区"][ticker_to_update]["成本"] = new_cost
                 save_data(data)
@@ -1455,7 +1815,7 @@ def main():
             new_shares = st.number_input("持仓数量", value=0.0, step=0.01, format="%.2f")
             new_cost = st.number_input("总成本（¥）", value=0.0, step=1000.0, format="%.0f")
             
-            if st.button("更新持仓", use_container_width=True):
+            if st.button("更新持仓", width="stretch"):
                 data["账户A_对冲压舱"][ticker_to_update]["持仓"] = new_shares
                 data["账户A_对冲压舱"][ticker_to_update]["成本"] = new_cost
                 save_data(data)
@@ -1471,7 +1831,7 @@ def main():
                 new_shares = 0
                 new_cost = st.number_input("现金金额（¥）", value=0.0, step=10000.0, format="%.0f")
             
-            if st.button("更新持仓", use_container_width=True):
+            if st.button("更新持仓", width="stretch"):
                 if asset_option == "QQQI":
                     data["账户B_现金流"]["QQQI"]["持仓"] = new_shares
                     data["账户B_现金流"]["QQQI"]["成本"] = new_cost
@@ -1490,7 +1850,7 @@ def main():
             
             new_value = st.number_input("个股总价值（¥）", value=float(current_value), step=10000.0, format="%.0f")
             
-            if st.button("更新持仓", use_container_width=True):
+            if st.button("更新持仓", width="stretch"):
                 old_value = current_value
                 old_cost = current_cost
                 
@@ -1527,7 +1887,7 @@ def main():
         st.markdown("---")
         
         st.subheader("🔄 重新设置初始持仓")
-        if st.button("打开初始持仓设置", use_container_width=True):
+        if st.button("打开初始持仓设置", width="stretch"):
             data["已初始化"] = False
             save_data(data)
             st.rerun()
@@ -1541,17 +1901,17 @@ def main():
             st.write("确定要清空所有数据吗？此操作不可撤销。")
             col1, col2 = st.columns(2)
             with col1:
-                if st.button("确认", type="primary", use_container_width=True):
+                if st.button("确认", type="primary", width="stretch"):
                     # 执行重置
                     new_data = init_data()
                     save_data(new_data)
                     st.success("✅ 数据已重置！")
                     st.rerun()
             with col2:
-                if st.button("取消", type="secondary", use_container_width=True):
+                if st.button("取消", type="secondary", width="stretch"):
                     st.rerun()
 
-        if st.button("重置所有数据", type="secondary", use_container_width=True):
+        if st.button("重置所有数据", type="secondary", width="stretch"):
             reset_confirmation()
 
 if __name__ == "__main__":
