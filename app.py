@@ -646,7 +646,7 @@ def plot_asset_charts(data):
                 
                 # 查找历史数据中对应的日期
                 mask = df['date'].dt.strftime('%Y-%m-%d') == date_str
-                if mask.any():
+                if mask.any() and record.get('执行结果状态') == '成功':
                     # 获取当天的总资产值作为Y轴坐标
                     y_value = df.loc[mask, 'total_assets'].iloc[-1]
                     match_date = df.loc[mask, 'date'].iloc[-1]
@@ -1394,7 +1394,7 @@ def main():
             df_rec = df_rec.sort_values("执行时间", ascending=False)
         st.dataframe(df_rec, width="stretch", hide_index=True)
     else:
-        st.info("暂无执行记录，执行定投后将显示在这里。")
+        st.info("暂无执行记录，本周执行或跳过将显示在这里。")
     
     st.markdown("---")
     
@@ -1406,10 +1406,11 @@ def main():
                 if not is_thursday(current_dt):
                     data["执行记录"].append({
                         "操作类型": "定投",
-                        "交易类型": "买入",
+                        "交易类型": "跳过",
                         "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "操作详情": "跳过：非周四",
-                        "执行结果状态": "跳过"
+                        "执行结果状态": "跳过",
+                        "跳过原因": "非周四"
                     })
                     save_data(data)
                     st.error("仅周四执行")
@@ -1417,10 +1418,11 @@ def main():
                 if executed_this_week:
                     data["执行记录"].append({
                         "操作类型": "定投",
-                        "交易类型": "买入",
+                        "交易类型": "跳过",
                         "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "操作详情": "跳过：本周已定投",
-                        "执行结果状态": "跳过"
+                        "执行结果状态": "跳过",
+                        "跳过原因": "本周已定投"
                     })
                     save_data(data)
                     st.info("本周已定投，跳过执行")
@@ -1428,10 +1430,11 @@ def main():
                 if not is_biweekly_ok(va_plan.get("last_execution_date"), current_dt):
                     data["执行记录"].append({
                         "操作类型": "定投",
-                        "交易类型": "买入",
+                        "交易类型": "跳过",
                         "执行时间": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                         "操作详情": "跳过：未到双周周期",
-                        "执行结果状态": "跳过"
+                        "执行结果状态": "跳过",
+                        "跳过原因": "未到双周周期"
                     })
                     save_data(data)
                     st.info("未到双周周期，跳过执行")
